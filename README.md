@@ -1,4 +1,4 @@
-# WaGo Pad (spike v0.1.0)
+# WaGo (spike v0.1.0, tablet)
 
 WhatsApp Web wrapper for Android tablets (built for Xiaomi Pad 8 Pro, landscape)
 with injected privacy blur — the tablet sibling of WaGo for Windows.

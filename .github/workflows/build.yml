@@ -1,4 +1,4 @@
-name: Build WaGo Pad
+name: Build WaGo
 on:
   push:
     branches: [main]
@@ -40,10 +40,10 @@ jobs:
       - name: Build release APK
         run: ./gradlew assembleRelease --stacktrace
       - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk WaGoPad-0.1.0-spike.apk
+        run: cp app/build/outputs/apk/release/app-release.apk WaGo-0.1.0-spike.apk
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v0.1.0-spike
-          name: WaGo Pad v0.1.0 spike
-          files: WaGoPad-0.1.0-spike.apk
+          name: WaGo v0.1.0 spike
+          files: WaGo-0.1.0-spike.apk
