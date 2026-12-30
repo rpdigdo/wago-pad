@@ -1,0 +1,555 @@
+package com.boss.wagopad
+
+import android.Manifest
+import android.app.Activity
+import android.app.DownloadManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.util.Base64
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.DownloadListener
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+import java.io.File
+import java.io.FileOutputStream
+
+/**
+ * WaGo Pad spike v0.1.0 — WhatsApp Web wrapper + injected privacy blur.
+ * Single Activity, plain WebView, no AndroidX.
+ */
+class MainActivity : Activity() {
+
+    private lateinit var prefs: SharedPreferences
+    private lateinit var root: FrameLayout
+    private var webView: WebView? = null
+    private lateinit var veil: FrameLayout
+    private lateinit var veilText: TextView
+    private lateinit var eyeButton: ImageButton
+    private lateinit var panel: LinearLayout
+    private var blurAcked = false
+    private var activityResumed = false
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingPermission: PermissionRequest? = null
+    private lateinit var blurJsTemplate: String
+
+    companion object {
+        private const val WA_URL = "https://web.whatsapp.com"
+        // Plain desktop Chrome UA — no app/Electron tokens (those get refused).
+        private const val DESKTOP_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        private const val REQ_FILE = 1001
+        private const val REQ_PERMS = 1002
+        private const val REQ_NOTIF = 1003
+        private const val CHANNEL_ID = "wago_messages"
+        private val CATEGORIES = listOf(
+            "enabled" to "Privacy blur",
+            "names" to "Names",
+            "previews" to "Previews",
+            "messages" to "Messages",
+            "avatars" to "Profile pictures",
+            "media" to "Media & stickers",
+            "composer" to "Composer"
+        )
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        prefs = getSharedPreferences("wago_blur", Context.MODE_PRIVATE)
+        blurJsTemplate = assets.open("blur.js").bufferedReader().readText()
+
+        root = FrameLayout(this)
+        root.setBackgroundColor(Color.parseColor("#0B141A"))
+        setContentView(root)
+
+        createNotificationChannel()
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+        }
+
+        buildWebView()
+        buildVeil()
+        buildEyeButton()
+        buildPanel()
+        updateEyeIcon()
+
+        webView?.loadUrl(WA_URL)
+    }
+
+    // ---------- settings ----------
+
+    private fun setting(key: String): Boolean = prefs.getBoolean(key, true)
+
+    private fun settingsJson(): String {
+        val parts = CATEGORIES.joinToString(",") { (k, _) -> "\"$k\":${setting(k)}" }
+        return "{$parts}"
+    }
+
+    private fun applySettingsToPage() {
+        webView?.evaluateJavascript("window.__wagoSet && window.__wagoSet(${settingsJson()});", null)
+        updateEyeIcon()
+    }
+
+    private fun blurScript(): String = blurJsTemplate.replace("__WAGO_SETTINGS__", settingsJson())
+
+    // ---------- WebView ----------
+
+    private fun buildWebView() {
+        val wv = WebView(this)
+        webView = wv
+        root.addView(
+            wv,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        with(wv.settings) {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            userAgentString = DESKTOP_UA
+            mediaPlaybackRequiresUserGesture = false
+            allowFileAccess = true
+            allowContentAccess = true
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(false)
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            cacheMode = WebSettings.LOAD_DEFAULT
+        }
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
+        wv.addJavascriptInterface(Bridge(), "WaGoBridge")
+        wv.setDownloadListener(DownloadHandler())
+
+        wv.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                blurAcked = false
+                showVeil("WaGo — memuat WhatsApp Web…")
+                view.evaluateJavascript(blurScript(), null)
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                view.evaluateJavascript(blurScript(), null)
+                CookieManager.getInstance().flush()
+                // Fail-closed: veil only lifts on blurReady ack from the page.
+                veil.postDelayed({
+                    if (!blurAcked) {
+                        veilText.text = "Blur belum terkonfirmasi.\nKetuk untuk memuat ulang."
+                    }
+                }, 10000)
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val url = request.url.toString()
+                val host = request.url.host ?: ""
+                return if (host.endsWith("whatsapp.com") || host.endsWith("whatsapp.net") ||
+                    url.startsWith("blob:") || url.startsWith("data:")
+                ) {
+                    false
+                } else {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, request.url))
+                    } catch (e: Exception) {
+                        // no handler; ignore
+                    }
+                    true
+                }
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                // HyperOS / memory kill of renderer: rebuild instead of crashing.
+                root.removeView(view)
+                view.destroy()
+                webView = null
+                buildWebView()
+                // keep veil/eye/panel on top
+                veil.bringToFront(); eyeButton.bringToFront(); panel.bringToFront()
+                webView?.loadUrl(WA_URL)
+                return true
+            }
+        }
+
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                view: WebView,
+                callback: ValueCallback<Array<Uri>>,
+                params: FileChooserParams
+            ): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = callback
+                return try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(params.createIntent(), REQ_FILE)
+                    true
+                } catch (e: Exception) {
+                    fileCallback = null
+                    false
+                }
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest) {
+                val needed = mutableListOf<String>()
+                for (res in request.resources) {
+                    when (res) {
+                        PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
+                            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+                                needed.add(Manifest.permission.RECORD_AUDIO)
+                        PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
+                            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
+                                needed.add(Manifest.permission.CAMERA)
+                    }
+                }
+                if (needed.isEmpty()) {
+                    request.grant(request.resources)
+                } else {
+                    pendingPermission = request
+                    requestPermissions(needed.toTypedArray(), REQ_PERMS)
+                }
+            }
+        }
+    }
+
+    // ---------- downloads (http + blob/data via JS bridge) ----------
+
+    private inner class DownloadHandler : DownloadListener {
+        override fun onDownloadStart(
+            url: String, userAgent: String, contentDisposition: String,
+            mimeType: String, contentLength: Long
+        ) {
+            val name = URLUtil.guessFileName(url, contentDisposition, mimeType)
+            if (url.startsWith("blob:") || url.startsWith("data:")) {
+                val js = """
+                    (function(){
+                      fetch(${jsString(url)}).then(function(r){return r.blob();}).then(function(b){
+                        var rd=new FileReader();
+                        rd.onload=function(){
+                          var s=String(rd.result); var i=s.indexOf(',');
+                          WaGoBridge.saveBase64(${jsString(name)}, ${jsString(mimeType)}, s.substring(i+1));
+                        };
+                        rd.readAsDataURL(b);
+                      }).catch(function(e){ WaGoBridge.downloadFailed(String(e)); });
+                    })();
+                """.trimIndent()
+                webView?.evaluateJavascript(js, null)
+            } else {
+                try {
+                    val req = DownloadManager.Request(Uri.parse(url))
+                        .setMimeType(mimeType)
+                        .addRequestHeader("User-Agent", DESKTOP_UA)
+                        .addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url) ?: "")
+                        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                        .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+                    (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
+                    toast("Mengunduh $name")
+                } catch (e: Exception) {
+                    toast("Unduhan gagal: ${e.message}")
+                }
+            }
+        }
+    }
+
+    private fun jsString(s: String): String =
+        "'" + s.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ") + "'"
+
+    // ---------- JS bridge ----------
+
+    inner class Bridge {
+        @JavascriptInterface
+        fun blurReady() {
+            runOnUiThread {
+                blurAcked = true
+                veil.visibility = View.GONE
+            }
+        }
+
+        @JavascriptInterface
+        fun notify(title: String, body: String) {
+            runOnUiThread { postNotification(title, body) }
+        }
+
+        @JavascriptInterface
+        fun unread(count: Int) {
+            runOnUiThread {
+                if (count > 0 && !activityResumed) {
+                    postNotification("WaGo", "$count pesan belum dibaca")
+                } else if (count == 0) {
+                    (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(42)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun saveBase64(name: String, mime: String, base64: String) {
+            Thread {
+                try {
+                    val bytes = Base64.decode(base64, Base64.DEFAULT)
+                    val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                        ?: filesDir
+                    val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val out = File(dir, safe)
+                    FileOutputStream(out).use { it.write(bytes) }
+                    runOnUiThread { toast("Tersimpan: ${out.absolutePath}") }
+                } catch (e: Exception) {
+                    runOnUiThread { toast("Simpan gagal: ${e.message}") }
+                }
+            }.start()
+        }
+
+        @JavascriptInterface
+        fun downloadFailed(message: String) {
+            runOnUiThread { toast("Unduhan gagal: $message") }
+        }
+    }
+
+    // ---------- notifications ----------
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val ch = NotificationChannel(
+                CHANNEL_ID, "Pesan WaGo", NotificationManager.IMPORTANCE_DEFAULT
+            )
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                .createNotificationChannel(ch)
+        }
+    }
+
+    private fun postNotification(title: String, body: String) {
+        val intent = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val pi = PendingIntent.getActivity(
+            this, 0, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = android.app.Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.eye)
+            .setContentTitle(if (title.isBlank()) "WaGo" else title)
+            .setContentText(body)
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(42, n)
+    }
+
+    // ---------- overlay UI: veil, eye button, toggle panel ----------
+
+    private fun roundedBg(color: String, radiusDp: Float): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(Color.parseColor(color))
+            cornerRadius = radiusDp * resources.displayMetrics.density
+        }
+
+    private fun buildVeil() {
+        veil = FrameLayout(this)
+        veil.setBackgroundColor(Color.parseColor("#0B141A"))
+        veilText = TextView(this).apply {
+            text = "WaGo — memuat WhatsApp Web…"
+            setTextColor(Color.parseColor("#E9EDEF"))
+            textSize = 18f
+            gravity = Gravity.CENTER
+        }
+        veil.addView(
+            veilText,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        )
+        veil.setOnClickListener {
+            if (!blurAcked) webView?.reload()
+        }
+        root.addView(
+            veil,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+    }
+
+    private fun showVeil(message: String) {
+        veilText.text = message
+        veil.visibility = View.VISIBLE
+        veil.bringToFront()
+        eyeButton.bringToFront()
+        panel.bringToFront()
+    }
+
+    private fun buildEyeButton() {
+        val size = (56 * resources.displayMetrics.density).toInt()
+        val margin = (16 * resources.displayMetrics.density).toInt()
+        eyeButton = ImageButton(this).apply {
+            background = roundedBg("#14342B", 28f)
+            setPadding(margin / 2, margin / 2, margin / 2, margin / 2)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "Privacy blur"
+            setOnClickListener {
+                panel.visibility = if (panel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                panel.bringToFront()
+            }
+        }
+        val lp = FrameLayout.LayoutParams(size, size, Gravity.BOTTOM or Gravity.END)
+        lp.setMargins(margin, margin, margin, margin * 4)
+        root.addView(eyeButton, lp)
+    }
+
+    private fun updateEyeIcon() {
+        eyeButton.setImageResource(if (setting("enabled")) R.drawable.eye_off else R.drawable.eye)
+    }
+
+    private fun buildPanel() {
+        val density = resources.displayMetrics.density
+        panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg("#1F2C34", 16f)
+            setPadding((20 * density).toInt(), (16 * density).toInt(), (20 * density).toInt(), (16 * density).toInt())
+            visibility = View.GONE
+            elevation = 12f
+        }
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        header.addView(ImageView(this).apply {
+            setImageResource(R.drawable.clipboard)
+            layoutParams = LinearLayout.LayoutParams((36 * density).toInt(), (36 * density).toInt())
+        })
+        header.addView(TextView(this).apply {
+            text = "  Privacy blur"
+            setTextColor(Color.parseColor("#E9EDEF"))
+            textSize = 18f
+        })
+        panel.addView(header)
+
+        for ((key, label) in CATEGORIES) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, (6 * density).toInt(), 0, (6 * density).toInt())
+            }
+            row.addView(TextView(this).apply {
+                text = label
+                setTextColor(Color.parseColor("#E9EDEF"))
+                textSize = 16f
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            row.addView(Switch(this).apply {
+                isChecked = setting(key)
+                setOnCheckedChangeListener { _, checked ->
+                    prefs.edit().putBoolean(key, checked).apply()
+                    applySettingsToPage()
+                }
+            })
+            panel.addView(row)
+        }
+        panel.addView(TextView(this).apply {
+            text = "Tekan-tahan elemen untuk mengintip. Lepas = tertutup lagi."
+            setTextColor(Color.parseColor("#8696A0"))
+            textSize = 12f
+            setPadding(0, (8 * density).toInt(), 0, 0)
+        })
+
+        val lp = FrameLayout.LayoutParams(
+            (320 * density).toInt(),
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.END
+        )
+        val margin = (16 * density).toInt()
+        lp.setMargins(margin, margin, margin, margin * 8)
+        root.addView(panel, lp)
+    }
+
+    // ---------- lifecycle / results ----------
+
+    override fun onResume() {
+        super.onResume()
+        activityResumed = true
+        webView?.onResume()
+    }
+
+    override fun onPause() {
+        activityResumed = false
+        CookieManager.getInstance().flush()
+        // Do not pause WebView timers: keeps socket/notif shim alive longer.
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        webView?.destroy()
+        super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        when {
+            panel.visibility == View.VISIBLE -> panel.visibility = View.GONE
+            webView?.canGoBack() == true -> webView?.goBack()
+            else -> super.onBackPressed()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_FILE) {
+            val uris: Array<Uri>? = if (resultCode == RESULT_OK && data != null) {
+                val clip = data.clipData
+                when {
+                    clip != null -> Array(clip.itemCount) { clip.getItemAt(it).uri }
+                    data.data != null -> arrayOf(data.data!!)
+                    else -> null
+                }
+            } else null
+            fileCallback?.onReceiveValue(uris)
+            fileCallback = null
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_PERMS) {
+            val req = pendingPermission
+            pendingPermission = null
+            if (req != null) {
+                if (grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+                    req.grant(req.resources)
+                } else {
+                    req.deny()
+                    toast("Izin mic/kamera ditolak")
+                }
+            }
+        }
+    }
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+}
