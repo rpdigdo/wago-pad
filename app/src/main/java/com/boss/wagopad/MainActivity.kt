@@ -530,6 +530,20 @@ class MainActivity : Activity() {
         })
         panel.addView(header)
 
+        // Scrollable middle: toggles + diagnostics. Header above and the
+        // update footer below stay pinned, so "Check for update" can never
+        // be clipped off-screen when the content is taller than the panel
+        // (v0.1.2 bug: diagnostics pushed the footer past the panel height
+        // and LinearLayout silently clipped the last children).
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        panel.addView(ScrollView(this).apply {
+            isFillViewport = true
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+            addView(content)
+        })
+
         for ((key, label) in CATEGORIES) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -549,9 +563,9 @@ class MainActivity : Activity() {
                     applySettingsToPage()
                 }
             })
-            panel.addView(row)
+            content.addView(row)
         }
-        panel.addView(TextView(this).apply {
+        content.addView(TextView(this).apply {
             text = "Tekan-tahan elemen untuk mengintip. Lepas = tertutup lagi."
             setTextColor(Color.parseColor("#8696A0"))
             textSize = 12f
@@ -559,13 +573,13 @@ class MainActivity : Activity() {
         })
 
         // ----- diagnostics (spike evidence) -----
-        panel.addView(View(this).apply {
+        content.addView(View(this).apply {
             setBackgroundColor(Color.parseColor("#2A3942"))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, (1 * density).toInt()
             ).apply { topMargin = (12 * density).toInt() }
         })
-        panel.addView(TextView(this).apply {
+        content.addView(TextView(this).apply {
             text = "Diagnostics"
             setTextColor(Color.parseColor("#E9EDEF"))
             textSize = 14f
@@ -578,17 +592,17 @@ class MainActivity : Activity() {
             setTextIsSelectable(true)
             setPadding(0, (4 * density).toInt(), 0, (8 * density).toInt())
         }
-        panel.addView(ScrollView(this).apply {
+        content.addView(ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, (140 * density).toInt()
             )
             addView(diagText)
         })
-        panel.addView(Button(this).apply {
+        content.addView(Button(this).apply {
             text = "Reload"
             setOnClickListener { webView?.reload() }
         })
-        panel.addView(Button(this).apply {
+        content.addView(Button(this).apply {
             text = "Clear cache & reload"
             setOnClickListener {
                 // Cache only: session/IndexedDB/cookies are NOT cleared.
@@ -597,7 +611,7 @@ class MainActivity : Activity() {
                 webView?.reload()
             }
         })
-        panel.addView(Button(this).apply {
+        content.addView(Button(this).apply {
             text = "Copy diagnostics"
             setOnClickListener {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE)
@@ -641,9 +655,15 @@ class MainActivity : Activity() {
         }
         panel.addView(installButton)
 
+        // Fixed height capped to the screen: header + scrollable content
+        // (weight 1) + pinned update footer always fit; the middle scrolls.
+        val panelHeight = minOf(
+            (880 * density).toInt(),
+            resources.displayMetrics.heightPixels - (144 * density).toInt()
+        )
         val lp = FrameLayout.LayoutParams(
             (320 * density).toInt(),
-            ViewGroup.LayoutParams.WRAP_CONTENT,
+            panelHeight,
             Gravity.BOTTOM or Gravity.END
         )
         val margin = (16 * density).toInt()
