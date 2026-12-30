@@ -1,4 +1,4 @@
-# WaGo (spike v0.1.0, tablet)
+# WaGo (spike v0.1.1, tablet)
 
 WhatsApp Web wrapper for Android tablets (built for Xiaomi Pad 8 Pro, landscape)
 with injected privacy blur — the tablet sibling of WaGo for Windows.
@@ -62,3 +62,12 @@ while focused.
 GitHub Actions on push to `main`: JDK 21, Gradle wrapper, signed release APK
 (keystore from Actions secrets), published as a GitHub Release asset.
 Package `com.boss.wagopad`, minSdk 26, targetSdk 36.
+
+## Updates
+
+Manual only: eye panel footer shows the current version and a
+**Check for update** button. It queries this repo's latest GitHub Release;
+if newer, **Download & install** fetches the APK and opens the system
+installer (allow "Install unknown apps" for WaGo once). Same signing
+certificate, so installing over keeps the WhatsApp session and settings.
+No background auto-check.

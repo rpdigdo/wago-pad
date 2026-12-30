@@ -31,6 +31,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -38,8 +39,11 @@ import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
  * WaGo Pad spike v0.1.0 — WhatsApp Web wrapper + injected privacy blur.
@@ -59,6 +63,13 @@ class MainActivity : Activity() {
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var pendingPermission: PermissionRequest? = null
     private lateinit var blurJsTemplate: String
+    private lateinit var updateStatus: TextView
+    private lateinit var updateButton: Button
+    private lateinit var installButton: Button
+    private var pendingUpdateUrl: String? = null
+    private var pendingUpdateName: String? = null
+    private var downloadedApk: File? = null
+    private var updateBusy = false
 
     companion object {
         private const val WA_URL = "https://web.whatsapp.com"
@@ -70,6 +81,8 @@ class MainActivity : Activity() {
         private const val REQ_PERMS = 1002
         private const val REQ_NOTIF = 1003
         private const val CHANNEL_ID = "wago_messages"
+        private const val UPDATE_API =
+            "https://api.github.com/repos/rpdigdo/wago-pad/releases/latest"
         private val CATEGORIES = listOf(
             "enabled" to "Privacy blur",
             "names" to "Names",
@@ -477,6 +490,38 @@ class MainActivity : Activity() {
             setPadding(0, (8 * density).toInt(), 0, 0)
         })
 
+        // ----- update footer (manual check only) -----
+        panel.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor("#2A3942"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, (1 * density).toInt()
+            ).apply { topMargin = (12 * density).toInt() }
+        })
+        panel.addView(TextView(this).apply {
+            text = "WaGo v${currentVersion()}"
+            setTextColor(Color.parseColor("#E9EDEF"))
+            textSize = 14f
+            setPadding(0, (10 * density).toInt(), 0, 0)
+        })
+        updateStatus = TextView(this).apply {
+            text = "Update dicek manual dari GitHub Releases."
+            setTextColor(Color.parseColor("#8696A0"))
+            textSize = 12f
+            setPadding(0, (4 * density).toInt(), 0, (8 * density).toInt())
+        }
+        panel.addView(updateStatus)
+        updateButton = Button(this).apply {
+            text = "Check for update"
+            setOnClickListener { checkForUpdate() }
+        }
+        panel.addView(updateButton)
+        installButton = Button(this).apply {
+            text = "Download & install"
+            visibility = View.GONE
+            setOnClickListener { downloadAndInstall() }
+        }
+        panel.addView(installButton)
+
         val lp = FrameLayout.LayoutParams(
             (320 * density).toInt(),
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -485,6 +530,191 @@ class MainActivity : Activity() {
         val margin = (16 * density).toInt()
         lp.setMargins(margin, margin, margin, margin * 8)
         root.addView(panel, lp)
+    }
+
+    // ---------- in-app update (GitHub Releases, manual check) ----------
+
+    private fun currentVersion(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "0.0.0"
+    } catch (e: Exception) {
+        "0.0.0"
+    }
+
+    /** "v0.1.1-spike" -> [0,1,1]; non-numeric suffixes ignored. */
+    private fun versionParts(v: String): List<Int> =
+        v.trim().removePrefix("v").substringBefore("-").split(".")
+            .map { it.filter { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+
+    private fun isNewer(remote: String, local: String): Boolean {
+        val r = versionParts(remote)
+        val l = versionParts(local)
+        for (i in 0 until maxOf(r.size, l.size)) {
+            val rv = r.getOrElse(i) { 0 }
+            val lv = l.getOrElse(i) { 0 }
+            if (rv != lv) return rv > lv
+        }
+        return false
+    }
+
+    private fun setUpdateStatus(msg: String) {
+        runOnUiThread { updateStatus.text = msg }
+    }
+
+    private fun checkForUpdate() {
+        if (updateBusy) return
+        updateBusy = true
+        updateButton.isEnabled = false
+        installButton.visibility = View.GONE
+        setUpdateStatus("Mengecek update…")
+        Thread {
+            try {
+                val conn = URL(UPDATE_API).openConnection() as HttpURLConnection
+                conn.setRequestProperty("Accept", "application/vnd.github+json")
+                conn.setRequestProperty("User-Agent", "WaGo")
+                conn.connectTimeout = 15000
+                conn.readTimeout = 15000
+                if (conn.responseCode != 200) throw Exception("HTTP ${conn.responseCode}")
+                val json = JSONObject(conn.inputStream.bufferedReader().readText())
+                val tag = json.optString("tag_name")
+                val notes = json.optString("body").trim()
+                var apkUrl: String? = null
+                var apkName: String? = null
+                val assets = json.optJSONArray("assets")
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val a = assets.getJSONObject(i)
+                        val name = a.optString("name")
+                        if (name.endsWith(".apk")) {
+                            apkName = name
+                            apkUrl = a.optString("browser_download_url")
+                            break
+                        }
+                    }
+                }
+                runOnUiThread {
+                    updateBusy = false
+                    updateButton.isEnabled = true
+                    when {
+                        tag.isBlank() || apkUrl.isNullOrBlank() ->
+                            updateStatus.text = "Release terbaru tidak punya APK."
+                        isNewer(tag, currentVersion()) -> {
+                            pendingUpdateUrl = apkUrl
+                            pendingUpdateName = apkName
+                            downloadedApk = null
+                            val snippet = notes.take(280)
+                            updateStatus.text =
+                                "Versi baru $tag tersedia (sekarang v${currentVersion()})." +
+                                    if (snippet.isNotBlank()) "\n$snippet" else ""
+                            installButton.text = "Download & install"
+                            installButton.visibility = View.VISIBLE
+                        }
+                        else ->
+                            updateStatus.text = "Sudah versi terbaru (v${currentVersion()})."
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    updateBusy = false
+                    updateButton.isEnabled = true
+                    updateStatus.text = "Cek update gagal: ${e.message}"
+                    toast("Cek update gagal: ${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun downloadAndInstall() {
+        downloadedApk?.let {
+            if (it.exists()) {
+                launchInstaller(it)
+                return
+            }
+        }
+        val url = pendingUpdateUrl ?: return
+        val name = pendingUpdateName ?: "WaGo-update.apk"
+        if (updateBusy) return
+        updateBusy = true
+        installButton.isEnabled = false
+        setUpdateStatus("Mengunduh $name…")
+        Thread {
+            try {
+                val dir = File(cacheDir, "updates").apply { mkdirs() }
+                val out = File(dir, File(name).name)
+                val conn = URL(url).openConnection() as HttpURLConnection
+                conn.setRequestProperty("User-Agent", "WaGo")
+                conn.instanceFollowRedirects = true
+                conn.connectTimeout = 15000
+                conn.readTimeout = 30000
+                if (conn.responseCode != 200) throw Exception("HTTP ${conn.responseCode}")
+                val total = conn.contentLengthLong
+                conn.inputStream.use { input ->
+                    FileOutputStream(out).use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        var done = 0L
+                        var lastPct = -1
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            output.write(buf, 0, n)
+                            done += n
+                            if (total > 0) {
+                                val pct = (done * 100 / total).toInt()
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    setUpdateStatus("Mengunduh $name… $pct%")
+                                }
+                            }
+                        }
+                    }
+                }
+                runOnUiThread {
+                    updateBusy = false
+                    installButton.isEnabled = true
+                    downloadedApk = out
+                    installButton.text = "Install update"
+                    updateStatus.text = "Unduhan selesai. Ketuk Install update."
+                    launchInstaller(out)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    updateBusy = false
+                    installButton.isEnabled = true
+                    updateStatus.text = "Unduh update gagal: ${e.message}"
+                    toast("Unduh update gagal: ${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun launchInstaller(apk: File) {
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            updateStatus.text =
+                "Izinkan WaGo memasang aplikasi, lalu ketuk Install update lagi."
+            toast("Izinkan \"Install unknown apps\" untuk WaGo dulu")
+            try {
+                startActivity(
+                    Intent(
+                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            } catch (e: Exception) {
+                toast("Buka Settings > Install unknown apps > WaGo")
+            }
+            return
+        }
+        val uri = Uri.parse("content://com.boss.wagopad.fileprovider/${apk.name}")
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(intent)
+        } catch (e: Exception) {
+            updateStatus.text = "Installer gagal dibuka: ${e.message}"
+            toast("Installer gagal dibuka: ${e.message}")
+        }
     }
 
     // ---------- lifecycle / results ----------
