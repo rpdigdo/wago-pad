@@ -16,11 +16,15 @@
       'wago-messages': !!s.messages,
       'wago-avatars': !!s.avatars,
       'wago-media': !!s.media,
-      'wago-composer': !!s.composer
+      'wago-composer': !!s.composer,
+      'wago-lite': !!s.lite
     };
     for (var k in map) root.classList.toggle(k, map[k]);
   }
-  window.__wagoSet = function (s) { SETTINGS = s; applySettings(s); };
+  window.__wagoSet = function (s) {
+    SETTINGS = s; applySettings(s);
+    if (window.__wagoLiteTiming) window.__wagoLiteTiming();
+  };
 
   // --- Notification shim (WebView has no Notification API) ---
   try {
@@ -76,6 +80,12 @@
       'html.wago-on.wago-composer #main footer [contenteditable="true"],',
       'html.wago-on.wago-composer [data-testid="conversation-compose-box-input"]',
       '{filter:blur(var(--wago-blur))!important}',
+      // Lite mode: kill page animation/transition/shadow/backdrop cost
+      'html.wago-lite *,html.wago-lite *::before,html.wago-lite *::after',
+      '{animation:none!important;transition:none!important;',
+      'scroll-behavior:auto!important;box-shadow:none!important;',
+      'text-shadow:none!important;backdrop-filter:none!important;',
+      '-webkit-backdrop-filter:none!important}',
       // Reveal wins over everything
       '.wago-reveal,.wago-reveal *{filter:none!important}'
     ].join('\n');
@@ -95,8 +105,9 @@
         var src = img.getAttribute('src') || '';
         var inMain = !!img.closest('#main');
         var inPane = !!img.closest('#pane-side');
-        var w = img.width || img.naturalWidth || 0;
-        var h = img.height || img.naturalHeight || 0;
+        // No layout reads (img.width forces reflow): natural/attr size only.
+        var w = img.naturalWidth || parseInt(img.getAttribute('width'), 10) || 0;
+        var h = img.naturalHeight || parseInt(img.getAttribute('height'), 10) || 0;
         var small = w > 0 && w <= 64 && h <= 64;
         if (src.indexOf('pps.whatsapp') !== -1 || ((inPane || !inMain) && small && src.indexOf('blob:') !== 0)) {
           img.classList.add('wago-avatar');
@@ -109,11 +120,19 @@
     }
     tagImages(document);
     var pendingRoots = [], tagTimer = null;
+    function tagDelay() { return SETTINGS.lite ? 1000 : 400; }
     function flushTags() {
       tagTimer = null;
+      if (document.hidden) { // paused while hidden; visibilitychange catches up
+        if (pendingRoots.length) tagTimer = setTimeout(flushTags, 1000);
+        return;
+      }
       var roots = pendingRoots; pendingRoots = [];
       for (var i = 0; i < roots.length; i++) tagImages(roots[i]);
     }
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) { tagImages(document); flushTags(); }
+    });
     var mo = new MutationObserver(function (muts) {
       for (var i = 0; i < muts.length; i++) {
         var added = muts[i].addedNodes;
@@ -126,7 +145,7 @@
         }
       }
       if (pendingRoots.length && !tagTimer) {
-        tagTimer = setTimeout(flushTags, 400);
+        tagTimer = setTimeout(flushTags, tagDelay());
       }
     });
     if (document.body) mo.observe(document.body, { childList: true, subtree: true });
@@ -190,7 +209,12 @@
         try { WaGoBridge.unread(n); } catch (e) {}
       }
     }
-    setInterval(checkTitle, 2000);
+    var titleTimer = null;
+    window.__wagoLiteTiming = function () {
+      if (titleTimer) clearInterval(titleTimer);
+      titleTimer = setInterval(checkTitle, SETTINGS.lite ? 5000 : 2000);
+    };
+    window.__wagoLiteTiming();
     checkTitle();
 
     try { WaGoBridge.blurReady(); } catch (e) {}
