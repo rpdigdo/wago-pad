@@ -26,6 +26,8 @@ import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
+import android.webkit.ConsoleMessage
+import android.webkit.ServiceWorkerController
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -38,6 +40,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.ScrollView
 import android.widget.Toast
 import org.json.JSONObject
 import java.io.File
@@ -70,13 +73,26 @@ class MainActivity : Activity() {
     private var pendingUpdateName: String? = null
     private var downloadedApk: File? = null
     private var updateBusy = false
+    private val diagLog = ArrayDeque<String>()
+    private lateinit var diagText: TextView
 
     companion object {
         private const val WA_URL = "https://web.whatsapp.com"
         // Plain desktop Chrome UA — no app/Electron tokens (those get refused).
-        private const val DESKTOP_UA =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        // Chrome version is derived from the real WebView engine at runtime:
+        // claiming a newer Chrome than the engine makes WhatsApp serve code
+        // paths the engine cannot run, which can stall initial sync.
+        private fun desktopUa(context: Context): String {
+            val def = try {
+                WebSettings.getDefaultUserAgent(context)
+            } catch (e: Exception) {
+                ""
+            }
+            val chrome = Regex("Chrome/([0-9.]+)").find(def)?.groupValues?.get(1)
+                ?: "131.0.0.0"
+            return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/$chrome Safari/537.36"
+        }
         private const val REQ_FILE = 1001
         private const val REQ_PERMS = 1002
         private const val REQ_NOTIF = 1003
@@ -151,7 +167,7 @@ class MainActivity : Activity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
-            userAgentString = DESKTOP_UA
+            userAgentString = desktopUa(this@MainActivity)
             mediaPlaybackRequiresUserGesture = false
             allowFileAccess = true
             allowContentAccess = true
@@ -159,9 +175,26 @@ class MainActivity : Activity() {
             setSupportMultipleWindows(false)
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             cacheMode = WebSettings.LOAD_DEFAULT
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            if (Build.VERSION.SDK_INT >= 26) safeBrowsingEnabled = true
         }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
+        if (Build.VERSION.SDK_INT >= 24) {
+            try {
+                ServiceWorkerController.getInstance().serviceWorkerWebSettings.apply {
+                    allowContentAccess = true
+                    allowFileAccess = false
+                    cacheMode = WebSettings.LOAD_DEFAULT
+                }
+            } catch (e: Exception) {
+                diag("ServiceWorker settings gagal: ${e.message}")
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 26) {
+            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+        }
         wv.addJavascriptInterface(Bridge(), "WaGoBridge")
         wv.setDownloadListener(DownloadHandler())
 
@@ -200,6 +233,30 @@ class MainActivity : Activity() {
                 }
             }
 
+            override fun onReceivedError(
+                view: WebView, request: WebResourceRequest,
+                error: android.webkit.WebResourceError
+            ) {
+                diag("Net error ${error.errorCode} ${error.description} ${request.url}")
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView, request: WebResourceRequest,
+                response: android.webkit.WebResourceResponse
+            ) {
+                if (request.isForMainFrame || response.statusCode >= 500) {
+                    diag("HTTP ${response.statusCode} ${request.url}")
+                }
+            }
+
+            override fun onReceivedSslError(
+                view: WebView, handler: android.webkit.SslErrorHandler,
+                error: android.net.http.SslError
+            ) {
+                diag("SSL error ${error.primaryError} ${error.url}")
+                handler.cancel()
+            }
+
             override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
                 // HyperOS / memory kill of renderer: rebuild instead of crashing.
                 root.removeView(view)
@@ -214,6 +271,15 @@ class MainActivity : Activity() {
         }
 
         wv.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
+                if (msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR ||
+                    msg.messageLevel() == ConsoleMessage.MessageLevel.WARNING
+                ) {
+                    diag("Console ${msg.messageLevel()}: ${msg.message()} (${msg.sourceId()}:${msg.lineNumber()})")
+                }
+                return true
+            }
+
             override fun onShowFileChooser(
                 view: WebView,
                 callback: ValueCallback<Array<Uri>>,
@@ -279,7 +345,7 @@ class MainActivity : Activity() {
                 try {
                     val req = DownloadManager.Request(Uri.parse(url))
                         .setMimeType(mimeType)
-                        .addRequestHeader("User-Agent", DESKTOP_UA)
+                        .addRequestHeader("User-Agent", desktopUa(this@MainActivity))
                         .addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url) ?: "")
                         .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                         .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
@@ -490,6 +556,57 @@ class MainActivity : Activity() {
             setPadding(0, (8 * density).toInt(), 0, 0)
         })
 
+        // ----- diagnostics (spike evidence) -----
+        panel.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor("#2A3942"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, (1 * density).toInt()
+            ).apply { topMargin = (12 * density).toInt() }
+        })
+        panel.addView(TextView(this).apply {
+            text = "Diagnostics"
+            setTextColor(Color.parseColor("#E9EDEF"))
+            textSize = 14f
+            setPadding(0, (10 * density).toInt(), 0, 0)
+        })
+        diagText = TextView(this).apply {
+            text = diagSummary()
+            setTextColor(Color.parseColor("#8696A0"))
+            textSize = 11f
+            setTextIsSelectable(true)
+            setPadding(0, (4 * density).toInt(), 0, (8 * density).toInt())
+        }
+        panel.addView(ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, (140 * density).toInt()
+            )
+            addView(diagText)
+        })
+        panel.addView(Button(this).apply {
+            text = "Reload"
+            setOnClickListener { webView?.reload() }
+        })
+        panel.addView(Button(this).apply {
+            text = "Clear cache & reload"
+            setOnClickListener {
+                // Cache only: session/IndexedDB/cookies are NOT cleared.
+                webView?.clearCache(true)
+                diag("Cache dibersihkan manual, reload")
+                webView?.reload()
+            }
+        })
+        panel.addView(Button(this).apply {
+            text = "Copy diagnostics"
+            setOnClickListener {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE)
+                    as android.content.ClipboardManager
+                cm.setPrimaryClip(
+                    android.content.ClipData.newPlainText("WaGo diagnostics", diagSummary())
+                )
+                toast("Diagnostics tersalin")
+            }
+        })
+
         // ----- update footer (manual check only) -----
         panel.addView(View(this).apply {
             setBackgroundColor(Color.parseColor("#2A3942"))
@@ -530,6 +647,38 @@ class MainActivity : Activity() {
         val margin = (16 * density).toInt()
         lp.setMargins(margin, margin, margin, margin * 8)
         root.addView(panel, lp)
+    }
+
+    // ---------- diagnostics ----------
+
+    private fun diag(msg: String) {
+        val line = msg.take(300)
+        synchronized(diagLog) {
+            diagLog.addLast(line)
+            while (diagLog.size > 30) diagLog.removeFirst()
+        }
+        runOnUiThread {
+            if (::diagText.isInitialized) diagText.text = diagSummary()
+        }
+    }
+
+    private fun diagSummary(): String {
+        val wvPkg = if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                WebView.getCurrentWebViewPackage()?.let {
+                    "${it.packageName} ${it.versionName}"
+                } ?: "?"
+            } catch (e: Exception) {
+                "?"
+            }
+        } else "?"
+        val errs = synchronized(diagLog) {
+            if (diagLog.isEmpty()) "(belum ada error tercatat)"
+            else diagLog.joinToString("\n")
+        }
+        return "WebView: $wvPkg\nUA: ${desktopUa(this)}\n" +
+            "Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) ${Build.MODEL}\n" +
+            "Errors:\n$errs"
     }
 
     // ---------- in-app update (GitHub Releases, manual check) ----------

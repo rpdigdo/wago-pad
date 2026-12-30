@@ -95,11 +95,12 @@
         var src = img.getAttribute('src') || '';
         var inMain = !!img.closest('#main');
         var inPane = !!img.closest('#pane-side');
-        var r = img.getBoundingClientRect();
-        var small = r.width > 0 && r.width <= 64 && r.height <= 64;
+        var w = img.width || img.naturalWidth || 0;
+        var h = img.height || img.naturalHeight || 0;
+        var small = w > 0 && w <= 64 && h <= 64;
         if (src.indexOf('pps.whatsapp') !== -1 || ((inPane || !inMain) && small && src.indexOf('blob:') !== 0)) {
           img.classList.add('wago-avatar');
-        } else if (inMain && (src.indexOf('blob:') === 0 || r.width > 64)) {
+        } else if (inMain && (src.indexOf('blob:') === 0 || w > 64)) {
           img.classList.add('wago-media');
         } else if (small) {
           img.classList.add('wago-avatar');
@@ -107,12 +108,25 @@
       }
     }
     tagImages(document);
+    var pendingRoots = [], tagTimer = null;
+    function flushTags() {
+      tagTimer = null;
+      var roots = pendingRoots; pendingRoots = [];
+      for (var i = 0; i < roots.length; i++) tagImages(roots[i]);
+    }
     var mo = new MutationObserver(function (muts) {
       for (var i = 0; i < muts.length; i++) {
         var added = muts[i].addedNodes;
         for (var j = 0; j < added.length; j++) {
-          if (added[j].nodeType === 1) tagImages(added[j]);
+          var n = added[j];
+          if (n.nodeType === 1 && (n.tagName === 'IMG' ||
+              (n.querySelector && n.querySelector('img')))) {
+            pendingRoots.push(n);
+          }
         }
+      }
+      if (pendingRoots.length && !tagTimer) {
+        tagTimer = setTimeout(flushTags, 400);
       }
     });
     if (document.body) mo.observe(document.body, { childList: true, subtree: true });
