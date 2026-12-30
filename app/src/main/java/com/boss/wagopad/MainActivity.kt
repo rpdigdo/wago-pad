@@ -3,6 +3,7 @@ package com.boss.wagopad
 import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.AlertDialog
 import android.app.DownloadManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -572,55 +573,21 @@ class MainActivity : Activity() {
             setPadding(0, (8 * density).toInt(), 0, 0)
         })
 
-        // ----- diagnostics (spike evidence) -----
+        // ----- diagnostics: button only, details live in a popup so the
+        // panel stays compact (Boss request, v0.1.4 candidate) -----
         content.addView(View(this).apply {
             setBackgroundColor(Color.parseColor("#2A3942"))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, (1 * density).toInt()
             ).apply { topMargin = (12 * density).toInt() }
         })
-        content.addView(TextView(this).apply {
+        content.addView(Button(this).apply {
             text = "Diagnostics"
-            setTextColor(Color.parseColor("#E9EDEF"))
-            textSize = 14f
-            setPadding(0, (10 * density).toInt(), 0, 0)
-        })
-        diagText = TextView(this).apply {
-            text = diagSummary()
-            setTextColor(Color.parseColor("#8696A0"))
-            textSize = 11f
-            setTextIsSelectable(true)
-            setPadding(0, (4 * density).toInt(), 0, (8 * density).toInt())
-        }
-        content.addView(ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, (140 * density).toInt()
-            )
-            addView(diagText)
-        })
-        content.addView(Button(this).apply {
-            text = "Reload"
-            setOnClickListener { webView?.reload() }
-        })
-        content.addView(Button(this).apply {
-            text = "Clear cache & reload"
-            setOnClickListener {
-                // Cache only: session/IndexedDB/cookies are NOT cleared.
-                webView?.clearCache(true)
-                diag("Cache dibersihkan manual, reload")
-                webView?.reload()
-            }
-        })
-        content.addView(Button(this).apply {
-            text = "Copy diagnostics"
-            setOnClickListener {
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE)
-                    as android.content.ClipboardManager
-                cm.setPrimaryClip(
-                    android.content.ClipData.newPlainText("WaGo diagnostics", diagSummary())
-                )
-                toast("Diagnostics tersalin")
-            }
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (10 * density).toInt() }
+            setOnClickListener { showDiagnosticsDialog() }
         })
 
         // ----- update footer (manual check only) -----
@@ -658,7 +625,7 @@ class MainActivity : Activity() {
         // Fixed height capped to the screen: header + scrollable content
         // (weight 1) + pinned update footer always fit; the middle scrolls.
         val panelHeight = minOf(
-            (880 * density).toInt(),
+            (640 * density).toInt(),
             resources.displayMetrics.heightPixels - (144 * density).toInt()
         )
         val lp = FrameLayout.LayoutParams(
@@ -672,6 +639,59 @@ class MainActivity : Activity() {
     }
 
     // ---------- diagnostics ----------
+
+    /** Diagnostics popup: panel stays compact, details on demand. */
+    private fun showDiagnosticsDialog() {
+        val density = resources.displayMetrics.density
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((20 * density).toInt(), (12 * density).toInt(),
+                (20 * density).toInt(), (4 * density).toInt())
+        }
+        diagText = TextView(this).apply {
+            text = diagSummary()
+            textSize = 12f
+            setTextIsSelectable(true)
+            setPadding(0, 0, 0, (8 * density).toInt())
+        }
+        box.addView(ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                minOf((360 * density).toInt(),
+                    resources.displayMetrics.heightPixels / 2)
+            )
+            addView(diagText)
+        })
+        box.addView(Button(this).apply {
+            text = "Reload"
+            setOnClickListener { webView?.reload() }
+        })
+        box.addView(Button(this).apply {
+            text = "Clear cache & reload"
+            setOnClickListener {
+                // Cache only: session/IndexedDB/cookies are NOT cleared.
+                webView?.clearCache(true)
+                diag("Cache dibersihkan manual, reload")
+                webView?.reload()
+            }
+        })
+        box.addView(Button(this).apply {
+            text = "Copy diagnostics"
+            setOnClickListener {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE)
+                    as android.content.ClipboardManager
+                cm.setPrimaryClip(
+                    android.content.ClipData.newPlainText("WaGo diagnostics", diagSummary())
+                )
+                toast("Diagnostics tersalin")
+            }
+        })
+        AlertDialog.Builder(this)
+            .setTitle("Diagnostics")
+            .setView(box)
+            .setPositiveButton("Close", null)
+            .show()
+    }
 
     private fun diag(msg: String) {
         val line = msg.take(300)
