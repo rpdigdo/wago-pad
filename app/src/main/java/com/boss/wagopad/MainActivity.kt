@@ -12,17 +12,26 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.animation.ValueAnimator
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.util.Base64
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.JavascriptInterface
@@ -78,6 +87,15 @@ class MainActivity : Activity() {
     private var updateBusy = false
     private val diagLog = ArrayDeque<String>()
     private lateinit var diagText: TextView
+    // Floating WaGo button state (Boss: frameless master icon, draggable).
+    private var eyeDragging = false
+    private var eyeIdle = false
+    private var eyeSnapAnimator: ValueAnimator? = null
+    private val eyeHandler = Handler(Looper.getMainLooper())
+    private val eyeIdleRunnable = Runnable {
+        eyeIdle = true
+        applyEyeAppearance()
+    }
 
     companion object {
         private const val WA_URL = "https://web.whatsapp.com"
@@ -134,6 +152,17 @@ class MainActivity : Activity() {
         buildEyeButton()
         buildPanel()
         updateEyeIcon()
+        // Rotation / keyboard resize: re-clamp floating button + panel
+        // from the persisted edge + y-fraction so they never end up
+        // off-screen or under the keyboard.
+        root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, orr, ob ->
+            if ((r - l) != (orr - ol) || (b - t) != (ob - ot)) {
+                if (!eyeDragging) positionEye()
+                if (panel.visibility == View.VISIBLE) positionPanel()
+            }
+        }
+        root.post { positionEye() }
+        scheduleEyeIdleFade()
 
         webView?.loadUrl(WA_URL)
     }
@@ -488,26 +517,239 @@ class MainActivity : Activity() {
         panel.bringToFront()
     }
 
+    // ----- floating WaGo button (Boss request, v0.1.5 candidate) -----
+    // The WaGo master icon itself, frameless: no plate, outline, border
+    // or shadow frame, transparent background. Drag anywhere; on release
+    // it snaps to the nearest left/right edge. Position (edge + y
+    // fraction) persists. Tap opens the blur panel anchored to that
+    // side; long-press resets to the default corner. Blur state is
+    // shown without any frame: full colour = blur ON, grayscale and
+    // dimmer = blur OFF. Idle it fades a little so it disturbs less.
+
+    private fun dp(v: Float): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun eyeEdgeRight(): Boolean = prefs.getBoolean("eye_edge_right", true)
+
+    private fun eyeYFrac(): Float =
+        prefs.getFloat("eye_y_frac", 0.88f).coerceIn(0f, 1f)
+
     private fun buildEyeButton() {
-        val size = (56 * resources.displayMetrics.density).toInt()
-        val margin = (16 * resources.displayMetrics.density).toInt()
         eyeButton = ImageButton(this).apply {
-            background = roundedBg("#14342B", 28f)
-            setPadding(margin / 2, margin / 2, margin / 2, margin / 2)
+            setImageResource(R.drawable.wago_floating)
+            background = null
+            setPadding(0, 0, 0, 0)
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = "Privacy blur"
-            setOnClickListener {
-                panel.visibility = if (panel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-                panel.bringToFront()
-            }
+            visibility = View.INVISIBLE // until first positionEye()
         }
-        val lp = FrameLayout.LayoutParams(size, size, Gravity.BOTTOM or Gravity.END)
-        lp.setMargins(margin, margin, margin, margin * 4)
+        val lp = FrameLayout.LayoutParams(dp(64f), dp(64f), Gravity.TOP or Gravity.START)
         root.addView(eyeButton, lp)
+        installEyeTouch()
     }
 
-    private fun updateEyeIcon() {
-        eyeButton.setImageResource(if (setting("enabled")) R.drawable.eye_off else R.drawable.eye)
+    private fun applyEyeAppearance() {
+        val enabled = setting("enabled")
+        val matrix = ColorMatrix()
+        matrix.setSaturation(if (enabled) 1f else 0f)
+        eyeButton.colorFilter = ColorMatrixColorFilter(matrix)
+        val target = (if (eyeIdle) 0.55f else 1f) * (if (enabled) 1f else 0.75f)
+        eyeButton.animate().alpha(target).setDuration(250).start()
+        eyeButton.contentDescription =
+            if (enabled) "Privacy blur on" else "Privacy blur off"
+    }
+
+    private fun updateEyeIcon() = applyEyeAppearance()
+
+    private fun wakeEye() {
+        eyeHandler.removeCallbacks(eyeIdleRunnable)
+        if (eyeIdle) {
+            eyeIdle = false
+            applyEyeAppearance()
+        }
+    }
+
+    private fun scheduleEyeIdleFade() {
+        eyeHandler.removeCallbacks(eyeIdleRunnable)
+        if (panel.visibility != View.VISIBLE) {
+            eyeHandler.postDelayed(eyeIdleRunnable, 3000)
+        }
+    }
+
+    /** Place the button from persisted edge + y-fraction, clamped. */
+    private fun positionEye() {
+        if (root.width == 0 || root.height == 0) return
+        val size = dp(64f)
+        val edge = dp(10f)
+        val safe = dp(10f)
+        val lp = eyeButton.layoutParams as FrameLayout.LayoutParams
+        lp.leftMargin = if (eyeEdgeRight()) root.width - size - edge else edge
+        val usable = (root.height - size - safe * 2).coerceAtLeast(0)
+        lp.topMargin = safe + (eyeYFrac() * usable).toInt()
+        eyeButton.layoutParams = lp
+        eyeButton.visibility = View.VISIBLE
+    }
+
+    private fun persistEyePosition() {
+        val size = dp(64f)
+        val safe = dp(10f)
+        val lp = eyeButton.layoutParams as FrameLayout.LayoutParams
+        val usable = (root.height - size - safe * 2).coerceAtLeast(1)
+        val frac = ((lp.topMargin - safe).toFloat() / usable).coerceIn(0f, 1f)
+        val right = lp.leftMargin + size / 2 >= root.width / 2
+        prefs.edit()
+            .putBoolean("eye_edge_right", right)
+            .putFloat("eye_y_frac", frac)
+            .apply()
+    }
+
+    private fun snapEyeToEdge() {
+        val size = dp(64f)
+        val edge = dp(10f)
+        val lp = eyeButton.layoutParams as FrameLayout.LayoutParams
+        val target = if (lp.leftMargin + size / 2 >= root.width / 2) {
+            root.width - size - edge
+        } else {
+            edge
+        }
+        eyeSnapAnimator?.cancel()
+        eyeSnapAnimator = ValueAnimator.ofInt(lp.leftMargin, target).apply {
+            duration = 220
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                val p = eyeButton.layoutParams as FrameLayout.LayoutParams
+                p.leftMargin = anim.animatedValue as Int
+                eyeButton.layoutParams = p
+            }
+            start()
+        }
+        persistEyePosition()
+    }
+
+    private fun resetEyePosition() {
+        prefs.edit()
+            .putBoolean("eye_edge_right", true)
+            .putFloat("eye_y_frac", 0.88f)
+            .apply()
+        eyeSnapAnimator?.cancel()
+        val lp = eyeButton.layoutParams as FrameLayout.LayoutParams
+        val size = dp(64f)
+        val targetX = root.width - size - dp(10f)
+        val usable = (root.height - size - dp(20f)).coerceAtLeast(0)
+        val targetY = dp(10f) + (0.88f * usable).toInt()
+        val startX = lp.leftMargin
+        val startY = lp.topMargin
+        eyeSnapAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 260
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                val p = eyeButton.layoutParams as FrameLayout.LayoutParams
+                p.leftMargin = startX + ((targetX - startX) * f).toInt()
+                p.topMargin = startY + ((targetY - startY) * f).toInt()
+                eyeButton.layoutParams = p
+            }
+            start()
+        }
+        Toast.makeText(this, "Posisi tombol WaGo direset", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun togglePanel() {
+        if (panel.visibility == View.VISIBLE) {
+            panel.visibility = View.GONE
+            scheduleEyeIdleFade()
+        } else {
+            positionPanel()
+            panel.visibility = View.VISIBLE
+            panel.bringToFront()
+            wakeEye()
+        }
+    }
+
+    private fun installEyeTouch() {
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        var downRawX = 0f
+        var downRawY = 0f
+        var startLeft = 0
+        var startTop = 0
+        var longPressed = false
+        val longPressRunnable = Runnable {
+            if (!eyeDragging) {
+                longPressed = true
+                eyeButton.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                if (panel.visibility == View.VISIBLE) panel.visibility = View.GONE
+                resetEyePosition()
+            }
+        }
+        eyeButton.setOnTouchListener { _, event ->
+            val size = dp(64f)
+            val lp = eyeButton.layoutParams as FrameLayout.LayoutParams
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    wakeEye()
+                    eyeSnapAnimator?.cancel()
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startLeft = lp.leftMargin
+                    startTop = lp.topMargin
+                    eyeDragging = false
+                    longPressed = false
+                    eyeHandler.postDelayed(longPressRunnable, 550)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!eyeDragging &&
+                        kotlin.math.hypot(dx, dy) > slop
+                    ) {
+                        eyeDragging = true
+                        eyeHandler.removeCallbacks(longPressRunnable)
+                        if (panel.visibility == View.VISIBLE) {
+                            panel.visibility = View.GONE
+                        }
+                    }
+                    if (eyeDragging) {
+                        lp.leftMargin = (startLeft + dx.toInt())
+                            .coerceIn(0, (root.width - size).coerceAtLeast(0))
+                        lp.topMargin = (startTop + dy.toInt())
+                            .coerceIn(dp(4f), (root.height - size - dp(4f)).coerceAtLeast(dp(4f)))
+                        eyeButton.layoutParams = lp
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    eyeHandler.removeCallbacks(longPressRunnable)
+                    when {
+                        longPressed -> Unit
+                        eyeDragging -> snapEyeToEdge()
+                        event.actionMasked == MotionEvent.ACTION_UP -> togglePanel()
+                    }
+                    eyeDragging = false
+                    scheduleEyeIdleFade()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    /** Panel opens inward from the button's edge, clamped on screen. */
+    private fun positionPanel() {
+        if (root.width == 0 || root.height == 0) return
+        val margin = dp(10f)
+        val width = minOf(dp(320f), root.width - margin * 2)
+        val maxHeight = root.height - margin * 2
+        val height = minOf(dp(640f), maxHeight)
+            .coerceAtLeast(minOf(dp(240f), maxHeight))
+        val lp = panel.layoutParams as FrameLayout.LayoutParams
+        lp.width = width
+        lp.height = height
+        lp.leftMargin = if (eyeEdgeRight()) root.width - width - margin else margin
+        val eyeLp = eyeButton.layoutParams as FrameLayout.LayoutParams
+        val eyeCenterY = eyeLp.topMargin + dp(32f)
+        lp.topMargin = (eyeCenterY - height / 2)
+            .coerceIn(margin, (root.height - height - margin).coerceAtLeast(margin))
+        panel.layoutParams = lp
     }
 
     private fun buildPanel() {
@@ -567,7 +809,9 @@ class MainActivity : Activity() {
             content.addView(row)
         }
         content.addView(TextView(this).apply {
-            text = "Tekan-tahan elemen untuk mengintip. Lepas = tertutup lagi."
+            text = "Tekan-tahan elemen untuk mengintip. Lepas = tertutup lagi.\n" +
+                "Ikon WaGo bisa digeser; lepas = menempel ke tepi. " +
+                "Tekan-lama ikon = posisi awal."
             setTextColor(Color.parseColor("#8696A0"))
             textSize = 12f
             setPadding(0, (8 * density).toInt(), 0, 0)
@@ -622,19 +866,15 @@ class MainActivity : Activity() {
         }
         panel.addView(installButton)
 
-        // Fixed height capped to the screen: header + scrollable content
-        // (weight 1) + pinned update footer always fit; the middle scrolls.
-        val panelHeight = minOf(
-            (640 * density).toInt(),
-            resources.displayMetrics.heightPixels - (144 * density).toInt()
-        )
+        // Absolute position, set by positionPanel() when opened: the
+        // panel opens inward from the floating button's edge, height
+        // capped to the screen so header + scrollable content + pinned
+        // update footer always fit; the middle scrolls.
         val lp = FrameLayout.LayoutParams(
             (320 * density).toInt(),
-            panelHeight,
-            Gravity.BOTTOM or Gravity.END
+            (640 * density).toInt(),
+            Gravity.TOP or Gravity.START
         )
-        val margin = (16 * density).toInt()
-        lp.setMargins(margin, margin, margin, margin * 8)
         root.addView(panel, lp)
     }
 
