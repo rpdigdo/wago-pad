@@ -16,15 +16,10 @@
       'wago-messages': !!s.messages,
       'wago-avatars': !!s.avatars,
       'wago-media': !!s.media,
-      'wago-composer': !!s.composer,
-      'wago-lite': !!s.lite
-    };
+      'wago-composer': !!s.composer    };
     for (var k in map) root.classList.toggle(k, map[k]);
   }
-  window.__wagoSet = function (s) {
-    SETTINGS = s; applySettings(s);
-    if (window.__wagoLiteTiming) window.__wagoLiteTiming();
-  };
+  window.__wagoSet = function (s) { SETTINGS = s; applySettings(s); };
 
   // --- Notification shim (WebView has no Notification API) ---
   try {
@@ -80,12 +75,6 @@
       'html.wago-on.wago-composer #main footer [contenteditable="true"],',
       'html.wago-on.wago-composer [data-testid="conversation-compose-box-input"]',
       '{filter:blur(var(--wago-blur))!important}',
-      // Lite mode: kill page animation/transition/shadow/backdrop cost
-      'html.wago-lite *,html.wago-lite *::before,html.wago-lite *::after',
-      '{animation:none!important;transition:none!important;',
-      'scroll-behavior:auto!important;box-shadow:none!important;',
-      'text-shadow:none!important;backdrop-filter:none!important;',
-      '-webkit-backdrop-filter:none!important}',
       // Reveal wins over everything
       '.wago-reveal,.wago-reveal *{filter:none!important}'
     ].join('\n');
@@ -120,7 +109,6 @@
     }
     tagImages(document);
     var pendingRoots = [], tagTimer = null;
-    function tagDelay() { return SETTINGS.lite ? 1000 : 400; }
     function flushTags() {
       tagTimer = null;
       if (document.hidden) { // paused while hidden; visibilitychange catches up
@@ -145,7 +133,7 @@
         }
       }
       if (pendingRoots.length && !tagTimer) {
-        tagTimer = setTimeout(flushTags, tagDelay());
+        tagTimer = setTimeout(flushTags, 400);
       }
     });
     if (document.body) mo.observe(document.body, { childList: true, subtree: true });
@@ -209,12 +197,7 @@
         try { WaGoBridge.unread(n); } catch (e) {}
       }
     }
-    var titleTimer = null;
-    window.__wagoLiteTiming = function () {
-      if (titleTimer) clearInterval(titleTimer);
-      titleTimer = setInterval(checkTitle, SETTINGS.lite ? 5000 : 2000);
-    };
-    window.__wagoLiteTiming();
+    setInterval(checkTitle, 2000);
     checkTitle();
 
     try { WaGoBridge.blurReady(); } catch (e) {}

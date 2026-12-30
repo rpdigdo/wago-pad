@@ -17,29 +17,17 @@ settings persist and apply live.
 **Press-and-hold** an element to peek; release re-blurs. Composer reveals
 while focused.
 
-## Lite mode (default ON)
+## Wrapper, smooth animations kept
 
-Toggle in the eye panel, persisted, applies live. What it does:
-
-- CSS kills WhatsApp Web animations, transitions, shadows and backdrop
-  filters (cheaper compositing on the tablet GPU).
-- Blur image-tagging observer throttled 400 ms -> 1000 ms, paused while the
-  page is hidden (catches up on return), and reads no layout properties.
-- Unread-title polling 2 s -> 5 s.
-- WebView page timers/rendering paused while the app is in the background.
-  Trade-off: the socket and notification shim sleep too, so messages sync
-  when you return and notifications may be delayed. Turn Lite off if you
-  want the page kept alive longer in the background.
-
-What it does **not** do: shrink WhatsApp Web itself. The APK is ~0.9 MB and
-the browser engine is the system WebView; the heavy part is the WhatsApp
-Web page (DOM, media, IndexedDB history) running inside it. No RAM figure
-is claimed here — the eye panel Diagnostics shows the app's real PSS memory
-on the device, so measure Lite on vs off there. The only truly light route
-is a native client like WaGo desktop (egui, no browser engine), which on
-Android means a 25-50 day port, the highest ban risk (unofficial protocol
-client), and still no push notifications. Lite mode is the honest middle:
-same wrapper, less wasted work.
+WaGo Android is a WhatsApp Web wrapper (system WebView engine, ~0.9 MB APK)
+with injected privacy blur. WhatsApp Web transitions and animations are
+left untouched for a smooth feel. The only performance work is invisible:
+the blur image-tagging observer is throttled (400 ms), reads no layout
+properties, and pauses while the page is hidden. The eye panel Diagnostics
+shows the app's real PSS memory on the device, so footprint is measured,
+not claimed. A native client like WaGo desktop would be lighter, but on
+Android that means a 25-50 day port, the highest ban risk (unofficial
+protocol client), and still no push notifications — the wrapper is kept.
 
 ## Spike checklist (Boss, on the pad)
 

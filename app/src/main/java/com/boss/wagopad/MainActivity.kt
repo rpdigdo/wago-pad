@@ -143,7 +143,7 @@ class MainActivity : Activity() {
 
     private fun settingsJson(): String {
         val parts = CATEGORIES.joinToString(",") { (k, _) -> "\"$k\":${setting(k)}" }
-        return "{$parts,\"lite\":${setting("lite")}}"
+        return "{$parts}"
     }
 
     private fun applySettingsToPage() {
@@ -551,33 +551,6 @@ class MainActivity : Activity() {
             })
             panel.addView(row)
         }
-        // Lite mode: honest lightweight measures only (see README). Default ON.
-        val liteRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, (10 * density).toInt(), 0, (6 * density).toInt())
-        }
-        liteRow.addView(TextView(this).apply {
-            text = "Lite mode (hemat CPU/memori)"
-            setTextColor(Color.parseColor("#E9EDEF"))
-            textSize = 16f
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        liteRow.addView(Switch(this).apply {
-            isChecked = setting("lite")
-            setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean("lite", checked).apply()
-                applySettingsToPage()
-                diag("Lite mode ${if (checked) "ON" else "OFF"}")
-            }
-        })
-        panel.addView(liteRow)
-        panel.addView(TextView(this).apply {
-            text = "Lite: animasi halaman dimatikan, blur observer lebih jarang, " +
-                "halaman di-pause saat aplikasi di latar (notifikasi bisa tertunda)."
-            setTextColor(Color.parseColor("#8696A0"))
-            textSize = 12f
-        })
         panel.addView(TextView(this).apply {
             text = "Tekan-tahan elemen untuk mengintip. Lepas = tertutup lagi."
             setTextColor(Color.parseColor("#8696A0"))
@@ -720,7 +693,7 @@ class MainActivity : Activity() {
         }
         val memLine = if (pssMb >= 0) "Memori app (PSS): $pssMb MB" else "Memori app (PSS): ?"
         return "WebView: $wvPkg\nUA: ${desktopUa(this)}\n" +
-            "$memLine · Lite: ${if (setting("lite")) "ON" else "OFF"}\n" +
+            "$memLine\n" +
             "Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) ${Build.MODEL}\n" +
             "Errors:\n$errs"
     }
@@ -915,21 +888,13 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         activityResumed = true
-        webView?.resumeTimers()
         webView?.onResume()
     }
 
     override fun onPause() {
         activityResumed = false
         CookieManager.getInstance().flush()
-        if (setting("lite")) {
-            // Lite: pause page timers/rendering in background to save CPU and
-            // battery. Trade-off: socket + notification shim sleep too, so
-            // messages sync on return and notifications may be delayed.
-            webView?.onPause()
-            webView?.pauseTimers()
-        }
-        // Non-lite: keep timers running so socket/notif shim stay alive longer.
+        // Do not pause WebView timers: keeps socket/notif shim alive longer.
         super.onPause()
     }
 
