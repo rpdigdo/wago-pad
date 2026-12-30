@@ -11,12 +11,16 @@ persistent session (DOM storage + cookies), fail-closed blur injection
 
 Per-category CSS blur, same categories as WaGo desktop: names, previews,
 messages, profile pictures, media & stickers, composer. Blur is **on by
-default**. The floating WaGo icon (frameless master icon, no plate/outline) opens
+default**. The floating WaGo icon (frameless master icon, no plate/outline,
+~40dp, always verbatim full colour — no grayscale/dimming/idle fade) opens
 the toggle panel; settings persist and apply live. Drag the icon
 anywhere — on release it snaps to the nearest left/right edge and the
 position persists across restarts; long-press resets it to the default
-corner. Full colour = blur on, grayscale/dimmed = blur off; it fades a
-little when idle. The panel opens inward from the icon's edge.
+corner. Blur on/off state shows in the panel, not on the icon. Tapping
+the icon opens the panel as a popup above or below the icon, whichever
+side has more room, so the icon itself is never covered; the panel
+height is capped to that side's space and its middle scrolls, with the
+update footer pinned.
 
 **Press-and-hold** an element to peek; release re-blurs. Composer reveals
 while focused.

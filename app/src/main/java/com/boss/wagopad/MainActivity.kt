@@ -14,8 +14,6 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.animation.ValueAnimator
 import android.graphics.Color
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -89,13 +87,8 @@ class MainActivity : Activity() {
     private lateinit var diagText: TextView
     // Floating WaGo button state (Boss: frameless master icon, draggable).
     private var eyeDragging = false
-    private var eyeIdle = false
     private var eyeSnapAnimator: ValueAnimator? = null
     private val eyeHandler = Handler(Looper.getMainLooper())
-    private val eyeIdleRunnable = Runnable {
-        eyeIdle = true
-        applyEyeAppearance()
-    }
 
     companion object {
         private const val WA_URL = "https://web.whatsapp.com"
@@ -120,6 +113,9 @@ class MainActivity : Activity() {
         private const val CHANNEL_ID = "wago_messages"
         private const val UPDATE_API =
             "https://api.github.com/repos/rpdigdo/wago-pad/releases/latest"
+        // Floating icon: 44dp touch target, icon drawn at ~40dp inside
+        // 2dp padding (Boss: v0.1.5 64dp was too big).
+        private const val FLOAT_SIZE_DP = 44f
         private val CATEGORIES = listOf(
             "enabled" to "Privacy blur",
             "names" to "Names",
@@ -162,9 +158,25 @@ class MainActivity : Activity() {
             }
         }
         root.post { positionEye() }
-        scheduleEyeIdleFade()
 
         webView?.loadUrl(WA_URL)
+    }
+
+    /** Tap outside the open panel (and not on the icon) closes it. */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN &&
+            ::panel.isInitialized && panel.visibility == View.VISIBLE
+        ) {
+            val loc = IntArray(2)
+            panel.getLocationOnScreen(loc)
+            val inPanel = event.rawX >= loc[0] && event.rawX <= loc[0] + panel.width &&
+                event.rawY >= loc[1] && event.rawY <= loc[1] + panel.height
+            eyeButton.getLocationOnScreen(loc)
+            val inIcon = event.rawX >= loc[0] && event.rawX <= loc[0] + eyeButton.width &&
+                event.rawY >= loc[1] && event.rawY <= loc[1] + eyeButton.height
+            if (!inPanel && !inIcon) panel.visibility = View.GONE
+        }
+        return super.dispatchTouchEvent(event)
     }
 
     // ---------- settings ----------
@@ -296,7 +308,7 @@ class MainActivity : Activity() {
                 webView = null
                 buildWebView()
                 // keep veil/eye/panel on top
-                veil.bringToFront(); eyeButton.bringToFront(); panel.bringToFront()
+                veil.bringToFront(); panel.bringToFront(); eyeButton.bringToFront()
                 webView?.loadUrl(WA_URL)
                 return true
             }
@@ -513,8 +525,8 @@ class MainActivity : Activity() {
         veilText.text = message
         veil.visibility = View.VISIBLE
         veil.bringToFront()
-        eyeButton.bringToFront()
         panel.bringToFront()
+        eyeButton.bringToFront()
     }
 
     // ----- floating WaGo button (Boss request, v0.1.5 candidate) -----
@@ -522,9 +534,10 @@ class MainActivity : Activity() {
     // or shadow frame, transparent background. Drag anywhere; on release
     // it snaps to the nearest left/right edge. Position (edge + y
     // fraction) persists. Tap opens the blur panel anchored to that
-    // side; long-press resets to the default corner. Blur state is
-    // shown without any frame: full colour = blur ON, grayscale and
-    // dimmer = blur OFF. Idle it fades a little so it disturbs less.
+    // side; long-press resets to the default corner. The icon is always
+    // the verbatim full-colour WaGo icon (Boss v0.1.6: no grayscale, no
+    // dimming, no idle fade — colour must match the WaGo icon); blur
+    // on/off state is shown in the panel, not on the icon.
 
     private fun dp(v: Float): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -537,48 +550,30 @@ class MainActivity : Activity() {
         eyeButton = ImageButton(this).apply {
             setImageResource(R.drawable.wago_floating)
             background = null
-            setPadding(0, 0, 0, 0)
+            setPadding(dp(2f), dp(2f), dp(2f), dp(2f))
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = "Privacy blur"
             visibility = View.INVISIBLE // until first positionEye()
         }
-        val lp = FrameLayout.LayoutParams(dp(64f), dp(64f), Gravity.TOP or Gravity.START)
+        val lp = FrameLayout.LayoutParams(dp(FLOAT_SIZE_DP), dp(FLOAT_SIZE_DP), Gravity.TOP or Gravity.START)
         root.addView(eyeButton, lp)
         installEyeTouch()
     }
 
     private fun applyEyeAppearance() {
-        val enabled = setting("enabled")
-        val matrix = ColorMatrix()
-        matrix.setSaturation(if (enabled) 1f else 0f)
-        eyeButton.colorFilter = ColorMatrixColorFilter(matrix)
-        val target = (if (eyeIdle) 0.55f else 1f) * (if (enabled) 1f else 0.75f)
-        eyeButton.animate().alpha(target).setDuration(250).start()
+        // Always verbatim full colour, full opacity (Boss v0.1.6).
+        eyeButton.colorFilter = null
+        eyeButton.alpha = 1f
         eyeButton.contentDescription =
-            if (enabled) "Privacy blur on" else "Privacy blur off"
+            if (setting("enabled")) "Privacy blur on" else "Privacy blur off"
     }
 
     private fun updateEyeIcon() = applyEyeAppearance()
 
-    private fun wakeEye() {
-        eyeHandler.removeCallbacks(eyeIdleRunnable)
-        if (eyeIdle) {
-            eyeIdle = false
-            applyEyeAppearance()
-        }
-    }
-
-    private fun scheduleEyeIdleFade() {
-        eyeHandler.removeCallbacks(eyeIdleRunnable)
-        if (panel.visibility != View.VISIBLE) {
-            eyeHandler.postDelayed(eyeIdleRunnable, 3000)
-        }
-    }
-
     /** Place the button from persisted edge + y-fraction, clamped. */
     private fun positionEye() {
         if (root.width == 0 || root.height == 0) return
-        val size = dp(64f)
+        val size = dp(FLOAT_SIZE_DP)
         val edge = dp(10f)
         val safe = dp(10f)
         val lp = eyeButton.layoutParams as FrameLayout.LayoutParams
@@ -590,7 +585,7 @@ class MainActivity : Activity() {
     }
 
     private fun persistEyePosition() {
-        val size = dp(64f)
+        val size = dp(FLOAT_SIZE_DP)
         val safe = dp(10f)
         val lp = eyeButton.layoutParams as FrameLayout.LayoutParams
         val usable = (root.height - size - safe * 2).coerceAtLeast(1)
@@ -603,7 +598,7 @@ class MainActivity : Activity() {
     }
 
     private fun snapEyeToEdge() {
-        val size = dp(64f)
+        val size = dp(FLOAT_SIZE_DP)
         val edge = dp(10f)
         val lp = eyeButton.layoutParams as FrameLayout.LayoutParams
         val target = if (lp.leftMargin + size / 2 >= root.width / 2) {
@@ -632,7 +627,7 @@ class MainActivity : Activity() {
             .apply()
         eyeSnapAnimator?.cancel()
         val lp = eyeButton.layoutParams as FrameLayout.LayoutParams
-        val size = dp(64f)
+        val size = dp(FLOAT_SIZE_DP)
         val targetX = root.width - size - dp(10f)
         val usable = (root.height - size - dp(20f)).coerceAtLeast(0)
         val targetY = dp(10f) + (0.88f * usable).toInt()
@@ -656,12 +651,11 @@ class MainActivity : Activity() {
     private fun togglePanel() {
         if (panel.visibility == View.VISIBLE) {
             panel.visibility = View.GONE
-            scheduleEyeIdleFade()
         } else {
             positionPanel()
             panel.visibility = View.VISIBLE
             panel.bringToFront()
-            wakeEye()
+            eyeButton.bringToFront() // icon stays visible above panel
         }
     }
 
@@ -681,11 +675,10 @@ class MainActivity : Activity() {
             }
         }
         eyeButton.setOnTouchListener { _, event ->
-            val size = dp(64f)
+            val size = dp(FLOAT_SIZE_DP)
             val lp = eyeButton.layoutParams as FrameLayout.LayoutParams
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    wakeEye()
                     eyeSnapAnimator?.cancel()
                     downRawX = event.rawX
                     downRawY = event.rawY
@@ -725,7 +718,6 @@ class MainActivity : Activity() {
                         event.actionMasked == MotionEvent.ACTION_UP -> togglePanel()
                     }
                     eyeDragging = false
-                    scheduleEyeIdleFade()
                     true
                 }
                 else -> false
@@ -733,22 +725,39 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Panel opens inward from the button's edge, clamped on screen. */
+    /**
+     * Panel popup anchored above or below the floating icon, whichever
+     * side has more room (Boss v0.1.6), with a gap so the icon is never
+     * covered. Height is capped to the space on the chosen side; the
+     * panel's middle ScrollView absorbs any overflow while header and
+     * update footer stay pinned. Horizontally the panel edge aligns
+     * with the icon's edge side, clamped inside the screen margins.
+     */
     private fun positionPanel() {
         if (root.width == 0 || root.height == 0) return
         val margin = dp(10f)
+        val gap = dp(8f)
+        val size = dp(FLOAT_SIZE_DP)
+        val eyeLp = eyeButton.layoutParams as FrameLayout.LayoutParams
+        val iconTop = eyeLp.topMargin
+        val iconBottom = iconTop + size
+        val spaceAbove = iconTop - gap - margin
+        val spaceBelow = root.height - iconBottom - gap - margin
+        val above = spaceAbove > spaceBelow
+        val available = (if (above) spaceAbove else spaceBelow).coerceAtLeast(1)
         val width = minOf(dp(320f), root.width - margin * 2)
-        val maxHeight = root.height - margin * 2
-        val height = minOf(dp(640f), maxHeight)
-            .coerceAtLeast(minOf(dp(240f), maxHeight))
+        val height = minOf(dp(640f), available)
         val lp = panel.layoutParams as FrameLayout.LayoutParams
         lp.width = width
         lp.height = height
-        lp.leftMargin = if (eyeEdgeRight()) root.width - width - margin else margin
-        val eyeLp = eyeButton.layoutParams as FrameLayout.LayoutParams
-        val eyeCenterY = eyeLp.topMargin + dp(32f)
-        lp.topMargin = (eyeCenterY - height / 2)
-            .coerceIn(margin, (root.height - height - margin).coerceAtLeast(margin))
+        lp.leftMargin = if (eyeEdgeRight()) {
+            (eyeLp.leftMargin + size - width)
+                .coerceIn(margin, (root.width - width - margin).coerceAtLeast(margin))
+        } else {
+            eyeLp.leftMargin
+                .coerceIn(margin, (root.width - width - margin).coerceAtLeast(margin))
+        }
+        lp.topMargin = if (above) iconTop - gap - height else iconBottom + gap
         panel.layoutParams = lp
     }
 
@@ -866,10 +875,10 @@ class MainActivity : Activity() {
         }
         panel.addView(installButton)
 
-        // Absolute position, set by positionPanel() when opened: the
-        // panel opens inward from the floating button's edge, height
-        // capped to the screen so header + scrollable content + pinned
-        // update footer always fit; the middle scrolls.
+        // Absolute position, set by positionPanel() when opened: popup
+        // above/below the floating icon (larger side), height capped to
+        // that side's space; header + pinned update footer always fit,
+        // the middle ScrollView scrolls any overflow.
         val lp = FrameLayout.LayoutParams(
             (320 * density).toInt(),
             (640 * density).toInt(),
