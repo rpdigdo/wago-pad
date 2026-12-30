@@ -40,10 +40,13 @@ jobs:
       - name: Build release APK
         run: ./gradlew assembleRelease --stacktrace
       - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk WaGo-0.1.1-spike.apk
+        run: |
+          VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          cp app/build/outputs/apk/release/app-release.apk "WaGo-$VERSION-spike.apk"
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.1.1-spike
-          name: WaGo v0.1.1 spike
-          files: WaGo-0.1.1-spike.apk
+          tag_name: v${{ env.VERSION }}-spike
+          name: WaGo v${{ env.VERSION }} spike
+          files: WaGo-${{ env.VERSION }}-spike.apk
